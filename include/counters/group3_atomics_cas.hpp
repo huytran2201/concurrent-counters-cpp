@@ -156,4 +156,95 @@ private:
     alignas(kCacheLineSize) std::atomic<int64_t> value_{0};
 };
 
+// 3.4 CAS with OS Scheduler Yield Backoff
+class CASBackoffYieldCounter final : public ICounter {
+public:
+    std::string name() const override { return "CAS_Backoff_Yield"; }
+    std::string family() const override { return "3_HardwareAtomics"; }
+
+    void increment() override { (void)fetch_add(1); }
+    void decrement() override { (void)fetch_add(-1); }
+    void add(int64_t delta) override { (void)fetch_add(delta); }
+
+    int64_t fetch_add(int64_t delta) override {
+        int64_t expected = value_.load(std::memory_order_relaxed);
+        while (!value_.compare_exchange_weak(
+            expected, expected + delta,
+            std::memory_order_acq_rel,
+            std::memory_order_relaxed)) {
+            ++tls_telemetry().cas_retries;
+            std::this_thread::yield();
+        }
+        return expected;
+    }
+
+    int64_t get() const override {
+        return value_.load(std::memory_order_acquire);
+    }
+
+    void reset() override {
+        value_.store(0, std::memory_order_seq_cst);
+    }
+
+    std::size_t memory_bytes() const override { return sizeof(*this); }
+    bool supports_unique_tickets() const override { return true; }
+
+private:
+    alignas(kCacheLineSize) std::atomic<int64_t> value_{0};
+};
+
+// 3.5 CAS with User-Space Hardware Pause (_mm_pause) + Jitter Exponential Backoff
+class CASBackoffPauseCounter final : public ICounter {
+public:
+    explicit CASBackoffPauseCounter(uint32_t init_pause = 4,
+                                    uint32_t max_pause = 1024,
+                                    std::string custom_name = "")
+        : init_pause_(init_pause),
+          max_pause_(max_pause),
+          name_(custom_name.empty() ? "CAS_ExpBackoff_CpuPause" : std::move(custom_name)) {}
+
+    std::string name() const override { return name_; }
+    std::string family() const override { return "3_HardwareAtomics"; }
+
+    void increment() override { (void)fetch_add(1); }
+    void decrement() override { (void)fetch_add(-1); }
+    void add(int64_t delta) override { (void)fetch_add(delta); }
+
+    int64_t fetch_add(int64_t delta) override {
+        uint32_t limit = init_pause_;
+        int64_t expected = value_.load(std::memory_order_relaxed);
+        while (!value_.compare_exchange_weak(
+            expected, expected + delta,
+            std::memory_order_acq_rel,
+            std::memory_order_relaxed)) {
+            ++tls_telemetry().cas_retries;
+            uint32_t spins = FastThreadRng::range(limit / 2, limit);
+            for (uint32_t i = 0; i < spins; ++i) {
+                cpu_relax();
+            }
+            if (limit < max_pause_) {
+                limit <<= 1;
+            }
+        }
+        return expected;
+    }
+
+    int64_t get() const override {
+        return value_.load(std::memory_order_acquire);
+    }
+
+    void reset() override {
+        value_.store(0, std::memory_order_seq_cst);
+    }
+
+    std::size_t memory_bytes() const override { return sizeof(*this); }
+    bool supports_unique_tickets() const override { return true; }
+
+private:
+    uint32_t init_pause_;
+    uint32_t max_pause_;
+    std::string name_;
+    alignas(kCacheLineSize) std::atomic<int64_t> value_{0};
+};
+
 } // namespace cc
