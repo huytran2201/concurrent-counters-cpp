@@ -205,8 +205,13 @@ bool run_tier2_monotonicity(ICounter& counter) {
                     violations.fetch_add(1, std::memory_order_relaxed);
                 }
                 last_seen = cur;
-                (void)polls;
-                cpu_relax();
+                // Yield periodically so reader-preferring OS RW-locks (glibc pthread_rwlock_t)
+                // allow writers to make forward progress instead of starving indefinitely.
+                if ((++polls & 15ULL) == 0ULL) {
+                    std::this_thread::yield();
+                } else {
+                    cpu_relax();
+                }
             }
             int64_t final_cur = counter.get();
             if (final_cur < last_seen || final_cur > max_expected) {
