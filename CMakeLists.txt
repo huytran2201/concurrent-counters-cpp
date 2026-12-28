@@ -27,3 +27,6 @@ target_link_libraries(test_correctness PRIVATE counters_headers)
 if(ENABLE_TSAN)
     target_compile_definitions(test_correctness PRIVATE RUNNING_UNDER_TSAN=1)
 endif()
+
+add_executable(bench_suite benchmarks/bench_suite.cpp)
+target_link_libraries(bench_suite PRIVATE counters_headers)
